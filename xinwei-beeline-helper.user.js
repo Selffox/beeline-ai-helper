@@ -3,7 +3,7 @@
 // @name:zh-CN   芯位学习助手
 // @name:en      Beeline Fox
 // @namespace    https://github.com/Selffox/beeline-ai-helper
-// @version      0.10.6
+// @version      0.10.8
 // @description  芯位蜜线/芯位教育（www.beeline-ai.com）自动刷课：播完才跳、完成度判定、平台倍速、三级重试、题库+AI 答题
 // @author       Selffox(重构) · Zerox(原版) · lxjuyn(新域名适配)
 // @tag          芯位蜜线
@@ -28,6 +28,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      tk.enncy.cn
 // @connect      *
 // @run-at       document-end
@@ -83,6 +84,8 @@
   CFG.ai = Object.assign({}, DEFAULTS.ai, CFG.ai || {});
   CFG.bank = Object.assign({}, DEFAULTS.bank, CFG.bank || {});
   const saveCfg = () => store.set('xw_cfg', CFG);
+  // 沙盒环境下 window 不是页面 window，挂 hook 必须用 unsafeWindow
+  const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
 
   /* ------------------------------------------------------------------ 工具 */
   const $ = (s, r) => (r || document).querySelector(s);
@@ -112,6 +115,8 @@
     nonMediaAt: 0,
     speedTried: '',
     speedBlocked: false,
+    playBlocked: false,
+    playBlockedAt: 0,
     reloads: {},
     logs: []
   };
@@ -125,8 +130,8 @@
 
   /* -------------------------------------------------------------- 接口 hook */
   (function hookNet() {
-    if (window.__xwNet) return;
-    const st = window.__xwNet = { single: {}, examine: null, at: 0 };
+    if (W.__xwNet) return;
+    const st = W.__xwNet = { single: {}, examine: null, at: 0 };
     const kind = (u) => {
       if (/\/studentLearning\/getSingleChapterData\//.test(u)) return 'single';
       if (/\/studentLearning\/getExamineData/.test(u)) return 'examine';
@@ -143,8 +148,8 @@
       }
       st.at = now();
     };
-    const of = window.fetch;
-    window.fetch = function () {
+    const of = W.fetch;
+    W.fetch = function () {
       const p = of.apply(this, arguments);
       try {
         const a = arguments;
@@ -153,10 +158,11 @@
       } catch (e) {}
       return p;
     };
-    const oo = XMLHttpRequest.prototype.open;
-    const os = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.open = function () { this.__xwUrl = arguments[1]; return oo.apply(this, arguments); };
-    XMLHttpRequest.prototype.send = function () {
+    const XHR = W.XMLHttpRequest;
+    const oo = XHR.prototype.open;
+    const os = XHR.prototype.send;
+    XHR.prototype.open = function () { this.__xwUrl = arguments[1]; return oo.apply(this, arguments); };
+    XHR.prototype.send = function () {
       const u = String(this.__xwUrl || ''), self = this;
       if (kind(u)) this.addEventListener('load', () => { try { handle(u, self.responseText); } catch (e) {} });
       return os.apply(this, arguments);
@@ -215,7 +221,7 @@
     return Number.isFinite(d) && d > 0 ? Math.floor(v.currentTime / d * 100) : null;
   };
   const apiInfo = () => {
-    const id = lectureId(), n = window.__xwNet;
+    const id = lectureId(), n = W.__xwNet;
     if (!id || !n || !n.single[id]) return null;
     const d = n.single[id], lp = d.learnProcessInfo || {};
     const len = Number(d.videoLength || (d.mediaInfo && d.mediaInfo.videoLength) || 0);
@@ -310,7 +316,8 @@
       state.tries = 1;
       state.lastTAt = now();
       log('播放停滞 ' + CFG.stallSec + ' 秒，尝试恢复播放', 'warn');
-      try { v.muted = true; v.play().catch(() => {}); } catch (e) {}
+      try { v.muted = true; } catch (e) {}
+      resumePlay(v);
       return;
     }
     const key = lectureId() || 'x';
@@ -324,6 +331,36 @@
     }
     log('多次重试仍卡住，已停止', 'err');
     setRunning(false);
+  }
+
+  /* ------------------------------------------------------------ 播放恢复 */
+  function resumePlay(v) {
+    if (!v || v.ended) return;
+    try {
+      const p = v.play();
+      if (p && p.catch) p.catch((e) => onPlayBlocked(e));
+    } catch (e) { onPlayBlocked(e); }
+  }
+
+  function onPlayBlocked(e) {
+    const name = (e && e.name) || '';
+    if (name !== 'NotAllowedError') return;
+    state.playBlocked = true;
+    if (now() - (state.playBlockedAt || 0) < 30000) return;
+    state.playBlockedAt = now();
+    log('浏览器阻止了自动播放：请在本页点一下播放器，之后会自动继续', 'warn');
+    updateStatus('等待手动播放');
+  }
+
+  function bindGestureResume() {
+    ['click', 'keydown', 'touchstart'].forEach((ev) => {
+      document.addEventListener(ev, () => {
+        if (!state.running) return;
+        state.playBlockedAt = 0;
+        const v = vid();
+        if (v && v.paused && !v.ended) resumePlay(v);
+      }, true);
+    });
   }
 
   /* ---------------------------------------------------------------- 主循环 */
@@ -342,7 +379,7 @@
         if (id) log('进入小节：' + (itemTitle(activeItem()) || id));
       }
       if (CFG.mute) $$('video').forEach(x => { try { x.muted = true; } catch (e) {} });
-      if (v && CFG.keepPlaying && v.paused && !v.ended) { try { v.play().catch(() => {}); } catch (e) {} }
+      if (v && CFG.keepPlaying && v.paused && !v.ended) resumePlay(v);
       ensureSpeed(v);
 
       if (!v) { handleNonMedia(); return; }
@@ -507,6 +544,18 @@
     return JSON.parse(m[0]);
   }
 
+  function clickOption(label) {
+    if (!label) return false;
+    const input = label.querySelector('input[type=radio], input[type=checkbox]');
+    if (input && !input.disabled) {
+      if (!input.checked) { try { input.click(); } catch (e) {} }
+      if (input.checked) return true;
+    }
+    try { label.click(); } catch (e) { return false; }
+    if (input) return !!input.checked;
+    return true;
+  }
+
   function applyAnswer(q, ans, boxRoot) {
     const box = boxRoot || $(Q_SEL) || document.body;
     if (q.type === 'single' || q.type === 'judgement') {
@@ -522,8 +571,7 @@
         idx = L ? L.charCodeAt(0) - 65 : -1;
       }
       if (idx < 0 || idx >= labels.length) return false;
-      labels[idx].click();
-      return true;
+      return clickOption(labels[idx]);
     }
     if (q.type === 'multiple') {
       const letters = String(ans).toUpperCase().replace(/[^A-Z]/g, '').split('');
@@ -531,7 +579,7 @@
       let ok = false;
       letters.forEach(ch => {
         const i = ch.charCodeAt(0) - 65;
-        if (labels[i]) { labels[i].click(); ok = true; }
+        if (labels[i] && clickOption(labels[i])) ok = true;
       });
       return ok;
     }
@@ -835,7 +883,7 @@
 
   /* -------------------------------------------------------------------- UI */
   const META = {
-    version: '0.10.6',
+    version: '0.10.8',
     maintainer: 'Selffox',
     github: 'https://github.com/Selffox/beeline-ai-helper',
     email: '',
@@ -1299,6 +1347,10 @@
     injectCSS();
     buildUI();
     watchPlatformAlerts();
+    bindGestureResume();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.running) tick();
+    });
     log('脚本已加载（GPL-3.0 · 基于 lxjuyn/xinwei-beeline-auto）');
     if (CFG.enabled) setRunning(true);
     // 页面路由变化时刷新状态
