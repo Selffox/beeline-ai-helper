@@ -3,7 +3,7 @@
 // @name:zh-CN   芯位学习助手
 // @name:en      Beeline Fox
 // @namespace    https://github.com/Selffox/beeline-ai-helper
-// @version      0.10.8
+// @version      0.10.9
 // @description  芯位蜜线/芯位教育（www.beeline-ai.com）自动刷课：播完才跳、完成度判定、平台倍速、三级重试、题库+AI 答题
 // @author       Selffox(重构) · Zerox(原版) · lxjuyn(新域名适配)
 // @tag          芯位蜜线
@@ -29,6 +29,7 @@
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
+// @grant        GM_notification
 // @connect      tk.enncy.cn
 // @connect      *
 // @run-at       document-end
@@ -120,6 +121,18 @@
     reloads: {},
     logs: []
   };
+
+  function notify(title, text) {
+    try {
+      if (typeof GM_notification === 'function') {
+        GM_notification({ title, text, timeout: 8000 });
+        return;
+      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(title, { body: text });
+      }
+    } catch (e) {}
+  }
 
   function log(msg, level) {
     const t = new Date().toLocaleTimeString();
@@ -330,6 +343,7 @@
       return;
     }
     log('多次重试仍卡住，已停止', 'err');
+    notify('芯位学习助手', '播放多次重试仍卡住，已停止，请手动检查');
     setRunning(false);
   }
 
@@ -415,7 +429,7 @@
       if (clickNextItem()) state.endedAt = 0;
       else {
         const all = menuItems();
-        if (all.length && all.every(isDoneItem)) { log('本课程全部小节已完成，停止', 'ok'); setRunning(false); }
+        if (all.length && all.every(isDoneItem)) { log('本课程全部小节已完成，停止', 'ok'); notify('芯位学习助手', '本课程全部小节已完成'); setRunning(false); }
       }
     }
   }
@@ -856,7 +870,11 @@
       updateStatus();
       return;
     }
-    if (Date.now() - alertAt < 60000) { log('60 秒内已刷新过一次，先不自动刷新，请手动检查', 'err'); return; }
+    if (Date.now() - alertAt < 60000) {
+      log('60 秒内已刷新过一次，先不自动刷新，请手动检查', 'err');
+      notify('芯位学习助手', '平台提示异常，请手动检查页面');
+      return;
+    }
     alertAt = Date.now();
     log('检测到平台异常提示，2 秒后刷新页面尝试恢复', 'warn');
     setTimeout(() => location.reload(), 2000);
@@ -883,7 +901,7 @@
 
   /* -------------------------------------------------------------------- UI */
   const META = {
-    version: '0.10.8',
+    version: '0.10.9',
     maintainer: 'Selffox',
     github: 'https://github.com/Selffox/beeline-ai-helper',
     email: '',
@@ -913,6 +931,11 @@
     font:13px/1.7 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#475569}
   .xw-modal-card b{display:block;font-size:14px;color:#0f172a;margin-bottom:8px}
   .xw-modal-card p{margin:0 0 8px;font-size:12px}
+  .xw-steps{margin:2px 0 10px;padding:0;list-style:none}
+  .xw-steps li{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px;font-size:12px;line-height:1.6;color:#334155}
+  .xw-steps li span{flex:0 0 18px;height:18px;border-radius:50%;background:#eef2ff;color:#4f46e5;font-size:11px;font-weight:600;
+    display:flex;align-items:center;justify-content:center;margin-top:1px}
+  .xw-modal-sub{font-size:11px;line-height:1.7;color:#94a3b8;border-top:1px dashed #e5e7eb;padding-top:8px;margin:0 0 10px}
   #xw-agree{width:100%;margin-top:4px;padding:9px 0;border-radius:10px;border:1px solid #4f46e5;background:#4f46e5;color:#fff;font-size:13px;cursor:pointer}
   #xw-panel{position:fixed;left:16px;bottom:16px;width:320px;z-index:2147483001;background:#fff;border:1px solid #e5e7eb;
     border-radius:14px;box-shadow:0 14px 34px rgba(15,23,42,.18);overflow:hidden;display:none;
@@ -1032,9 +1055,13 @@
       <div id="xw-bar"><span class="dot"></span><span class="txt">已停止</span><span class="gear" title="设置">⚙</span></div>
       <div id="xw-modal" hidden>
         <div class="xw-modal-card">
-          <b>使用须知</b>
-          <p>本脚本仅供个人学习与测试使用，禁止商业用途；使用风险自负，作者不对成绩、账号及任何后果负责。</p>
-          <p>答题功能为测试功能，答案仅供参考；题库与 AI 服务可能由第三方收费，与本脚本作者无关。</p>
+          <b>使用说明</b>
+          <ol class="xw-steps">
+            <li><span>1</span>点面板里的「开始」，脚本会自动播放、静音，并按完成度切换下一节</li>
+            <li><span>2</span>需要自动答题，到「答题」页签填言溪题库 token（可选）</li>
+            <li><span>3</span>点右上角「－」可收起成状态条，不影响运行，位置会记住</li>
+          </ol>
+          <p class="xw-modal-sub">本脚本仅供个人学习与测试使用，禁止商业用途；使用风险自负，作者不对成绩、账号及任何后果负责。答题为测试功能，答案仅供参考；题库与 AI 服务可能由第三方收费，与本脚本作者无关。</p>
           <button id="xw-agree">我已知晓</button>
         </div>
       </div>
