@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate userscript syntax
+        run: node --check xinwei-beeline-helper.user.js
+
+      - name: Validate userscript metadata
+        run: |
+          grep -q '==UserScript==' xinwei-beeline-helper.user.js
+          grep -q '@name' xinwei-beeline-helper.user.js
+          grep -q '@match' xinwei-beeline-helper.user.js
+
+      - name: Check required files
+        run: |
+          test -f README.md
+          test -f CHANGELOG.md
